@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 
-const API = "http://localhost:3000";
+const API = "http://127.0.0.1:3000";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 const api = (path, opts) => fetch(API + path, opts).then(r => r.ok ? r.json().catch(() => r.text()) : r.text().then(t => { throw new Error(t); }));
 const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const patch = (path, body) => api(path, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const del = (path) => api(path, { method: "DELETE" });
 
 const PRIORITY_COLOR = { critical: "#ef4444", high: "#f97316", medium: "#eab308", low: "#22c55e" };
-const STATUS_COLOR = { open: "#60a5fa", assigned: "#a78bfa", in_progress: "#fb923c", resolved: "#34d399", closed: "#6b7280" };
+const STATUS_COLOR = { open: "#60a5fa", assigned: "#a78bfa", in_progress: "#fb923c", resolved: "#34d399", close: "#6b7280" };
 
 // ─── UI primitives ───────────────────────────────────────────────────────────
 const Badge = ({ label, color }) => (
@@ -80,7 +81,7 @@ const CommentThread = ({ ticketId, userId }) => {
         {comments.map(c => (
           <div key={c.cid} style={{ marginBottom: 10, padding: "8px 12px", background: "var(--input)", borderRadius: 8 }}>
             <div style={{ display: "flex", gap: 8, marginBottom: 4 }}>
-              <span style={{ fontSize: 12, fontWeight: 700, color: "var(--accent)" }}>{c.first_name}</span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: "var(--accent)" }}>{c.name}</span>
               <span style={{ fontSize: 11, color: "var(--muted)" }}>{c.user_role}</span>
               <span style={{ fontSize: 11, color: "var(--muted)", marginLeft: "auto" }}>{new Date(c.commented_at).toLocaleString()}</span>
             </div>
@@ -105,6 +106,7 @@ const CustomerView = ({ userId }) => {
   const [tab, setTab] = useState("tickets");
   const [modal, setModal] = useState(null); // null | "raise" | { ticketId }
   const [form, setForm] = useState({ priority: "medium", problem_type: "power_cut", ticket_description: "" });
+  const [editTicket, setEditTicket] = useState(null);
 
   const load = () => {
     api(`/customer/${userId}/tickets`).then(setTickets).catch(() => {});
@@ -115,6 +117,19 @@ const CustomerView = ({ userId }) => {
   const raiseTicket = () => {
     post("/customer/ticket", { customer_id: userId, ...form })
       .then(() => { alert("Ticket raised!"); setModal(null); load(); })
+      .catch(e => alert(e.message));
+  };
+
+  const cancelTicket = (id) => {
+    if (!confirm("Are you sure you want to cancel this ticket?")) return;
+    api(`/customer/ticket/${id}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ customer_id: userId }) })
+      .then(() => { alert("Ticket canceled"); load(); })
+      .catch(e => alert(e.message));
+  };
+
+  const saveEdit = () => {
+    patch(`/customer/ticket/${editTicket.ticket_id}`, { customer_id: userId, ...editTicket })
+      .then(() => { alert("Ticket updated"); setEditTicket(null); load(); })
       .catch(e => alert(e.message));
   };
 
@@ -149,7 +164,15 @@ const CustomerView = ({ userId }) => {
                   <span style={{ color: "var(--muted)", marginLeft: 8 }}>({t.engineer_speciality})</span>
                 </div>
               )}
-              <Btn variant="ghost" onClick={() => setModal({ ticketId: t.ticket_id })} style={{ width: "fit-content", fontSize: 12 }}>💬 View Comments</Btn>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <Btn variant="ghost" onClick={() => setModal({ ticketId: t.ticket_id })} style={{ width: "fit-content", fontSize: 12 }}>💬 Comments</Btn>
+                {t.ticket_status === "open" && (
+                  <>
+                    <Btn variant="ghost" onClick={() => setEditTicket({ ...t })} style={{ width: "fit-content", fontSize: 12 }}>✏️ Edit</Btn>
+                    <Btn variant="danger" onClick={() => cancelTicket(t.ticket_id)} style={{ width: "fit-content", fontSize: 12 }}>✕ Cancel</Btn>
+                  </>
+                )}
+              </div>
             </Card>
           ))}
         </div>
@@ -210,6 +233,40 @@ const CustomerView = ({ userId }) => {
       {modal?.ticketId && (
         <Modal title={`Comments — Ticket #${modal.ticketId}`} onClose={() => setModal(null)}>
           <CommentThread ticketId={modal.ticketId} userId={userId} />
+        </Modal>
+      )}
+
+      {editTicket && (
+        <Modal title={`Edit Ticket #${editTicket.ticket_id}`} onClose={() => setEditTicket(null)}>
+          <div style={{ display: "grid", gap: 12 }}>
+            <div>
+              <label style={{ fontSize: 12, color: "var(--muted)", display: "block", marginBottom: 4 }}>Problem Type</label>
+              <Select value={editTicket.problem_type} onChange={e => setEditTicket(t => ({ ...t, problem_type: e.target.value }))}>
+                <option value="power_cut">Power Cut</option>
+                <option value="low_voltage">Low Voltage</option>
+                <option value="billing">Billing Issue</option>
+                <option value="meter_fault">Meter Fault</option>
+                <option value="others">Others</option>
+              </Select>
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: "var(--muted)", display: "block", marginBottom: 4 }}>Priority</label>
+              <Select value={editTicket.priority} onChange={e => setEditTicket(t => ({ ...t, priority: e.target.value }))}>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="critical">Critical</option>
+              </Select>
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: "var(--muted)", display: "block", marginBottom: 4 }}>Description</label>
+              <Textarea value={editTicket.ticket_description} onChange={e => setEditTicket(t => ({ ...t, ticket_description: e.target.value }))} />
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <Btn onClick={saveEdit} style={{ flex: 1 }}>Save Changes</Btn>
+              <Btn variant="ghost" onClick={() => setEditTicket(null)} style={{ flex: 1 }}>Cancel</Btn>
+            </div>
+          </div>
         </Modal>
       )}
     </div>
@@ -291,7 +348,7 @@ const EngineerView = ({ userId }) => {
                 <Btn variant="success" onClick={() => updateStatus(t.ticket_id, "resolved")} style={{ fontSize: 12 }}>✓ Mark Resolved</Btn>
               )}
               {t.ticket_status === "resolved" && (
-                <Btn variant="ghost" onClick={() => updateStatus(t.ticket_id, "closed")} style={{ fontSize: 12 }}>Close Ticket</Btn>
+                <Btn variant="ghost" onClick={() => updateStatus(t.ticket_id, "close")} style={{ fontSize: 12 }}>Close Ticket</Btn>
               )}
               <Btn variant="ghost" onClick={() => setModal(t.ticket_id)} style={{ fontSize: 12 }}>💬 Comments</Btn>
             </div>
@@ -321,13 +378,15 @@ const AdminView = () => {
   const [assignForm, setAssignForm] = useState({ ticket_id: "", engineer_id: "" });
   const [ticketStatusForm, setTicketStatusForm] = useState({ ticket_id: "", status: "open" });
   const [modal, setModal] = useState(null);
+  const [editModal, setEditModal] = useState(null); // { type: 'ticket'|'customer'|'engineer', data: {} }
 
   const load = () => {
-    api("/admin/stats").then(setStats).catch(() => {});
-    api("/tickets").then(setTickets).catch(() => {});
-    api("/engineers").then(setEngineers).catch(() => {});
-    api("/bills").then(setBills).catch(() => {});
-    api("/admin/customers").then(setCustomers).catch(() => {});
+    console.log("Loading Admin data...");
+    api("/admin/stats").then(d => { console.log("Stats loaded:", d); setStats(d); }).catch(e => console.error("Stats fail:", e));
+    api("/tickets").then(d => { console.log("Tickets loaded:", d.length); setTickets(d); }).catch(e => console.error("Tickets fail:", e));
+    api("/engineers").then(d => { console.log("Engineers loaded:", d.length); setEngineers(d); }).catch(e => console.error("Engineers fail:", e));
+    api("/bills").then(d => { console.log("Bills loaded:", d.length); setBills(d); }).catch(e => console.error("Bills fail:", e));
+    api("/admin/customers").then(d => { console.log("Customers loaded:", d.length); setCustomers(d); }).catch(e => console.error("Customers fail:", e));
   };
   useEffect(() => { load(); }, []);
 
@@ -347,6 +406,32 @@ const AdminView = () => {
     patch(`/admin/bill/${billId}/status`, { status })
       .then(() => load())
       .catch(e => alert(e.message));
+  };
+
+  const deleteTicket = (id) => {
+    if (!confirm("Are you sure you want to delete this ticket?")) return;
+    del(`/admin/ticket/${id}`).then(() => { alert("Deleted"); load(); }).catch(e => alert(e.message));
+  };
+
+  const deleteUser = (id) => {
+    if (!confirm("Are you sure you want to delete this user and all their related data including tickets and bills?")) return;
+    del(`/admin/user/${id}`).then(() => { alert("User deleted"); load(); }).catch(e => alert(e.message));
+  };
+
+  const saveEdit = () => {
+    const { type, data } = editModal;
+    let p = Promise.resolve();
+    if (type === "ticket") {
+      p = patch(`/admin/ticket/${data.ticket_id}`, data);
+    } else if (type === "customer") {
+      p = patch(`/admin/user/${data.user_id}`, data)
+        .then(() => patch(`/admin/customer/${data.user_id}`, data));
+    } else if (type === "engineer") {
+      p = patch(`/admin/user/${data.engineer_id || data.user_id}`, data)
+        .then(() => patch(`/admin/engineer/${data.engineer_id || data.user_id}`, data));
+    }
+
+    p.then(() => { alert("Saved"); setEditModal(null); load(); }).catch(e => alert(e.message));
   };
 
   const TABS = ["overview", "tickets", "engineers", "bills", "customers"];
@@ -384,7 +469,7 @@ const AdminView = () => {
                 <Select value={assignForm.engineer_id} onChange={e => setAssignForm(f => ({ ...f, engineer_id: e.target.value }))}>
                   <option value="">Select Engineer</option>
                   {engineers.map(e => (
-                    <option key={e.engineer_id} value={e.engineer_id}>{e.first_name} — {e.speciality} ({e.availability_status})</option>
+                    <option key={e.engineer_id} value={e.engineer_id}>{e.name} — {e.speciality} ({e.availability_status})</option>
                   ))}
                 </Select>
                 <Btn onClick={assignEngineer} disabled={!assignForm.ticket_id || !assignForm.engineer_id}>Assign</Btn>
@@ -399,7 +484,7 @@ const AdminView = () => {
                   <option value="assigned">Assigned</option>
                   <option value="in_progress">In Progress</option>
                   <option value="resolved">Resolved</option>
-                  <option value="closed">Closed</option>
+                  <option value="close">Closed</option>
                 </Select>
                 <Btn onClick={updateTicketStatus} disabled={!ticketStatusForm.ticket_id}>Update Status</Btn>
               </div>
@@ -431,7 +516,11 @@ const AdminView = () => {
                     <td style={{ padding: "10px 12px", color: "var(--fg)" }}>{t.engineer_name || <span style={{ color: "var(--muted)" }}>Unassigned</span>}</td>
                     <td style={{ padding: "10px 12px", color: "var(--muted)", fontSize: 12 }}>{new Date(t.created_at).toLocaleDateString()}</td>
                     <td style={{ padding: "10px 12px" }}>
-                      <Btn variant="ghost" onClick={() => setModal(t.ticket_id)} style={{ fontSize: 11, padding: "4px 10px" }}>💬</Btn>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <Btn variant="ghost" onClick={() => setModal(t.ticket_id)} style={{ fontSize: 11, padding: "4px 10px" }}>💬</Btn>
+                        <Btn variant="ghost" onClick={() => setEditModal({ type: "ticket", data: { ...t } })} style={{ fontSize: 11, padding: "4px 10px" }}>✏️</Btn>
+                        <Btn variant="danger" onClick={() => deleteTicket(t.ticket_id)} style={{ fontSize: 11, padding: "4px 10px" }}>🗑️</Btn>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -447,16 +536,22 @@ const AdminView = () => {
           {engineers.map(e => (
             <Card key={e.engineer_id} style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
               <div style={{ width: 40, height: 40, borderRadius: "50%", background: "var(--accent)22", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, color: "var(--accent)", fontSize: 16 }}>
-                {e.first_name[0]}
+                {e.name?.[0]}
               </div>
               <div>
-                <div style={{ fontWeight: 700, color: "var(--fg)" }}>{e.first_name}</div>
+                <div style={{ fontWeight: 700, color: "var(--fg)" }}>{e.name}</div>
                 <div style={{ fontSize: 12, color: "var(--muted)" }}>{e.speciality}</div>
               </div>
               <Badge label={e.availability_status} color={e.availability_status === "available" ? "#22c55e" : e.availability_status === "busy" ? "#f97316" : "#6b7280"} />
-              <div style={{ marginLeft: "auto", textAlign: "right" }}>
-                <div style={{ fontSize: 20, fontWeight: 800, color: "var(--fg)" }}>{e.total_tickets}</div>
-                <div style={{ fontSize: 11, color: "var(--muted)" }}>tickets</div>
+              <div style={{ marginLeft: "auto", textAlign: "right", display: "flex", alignItems: "center", gap: 16 }}>
+                <div>
+                  <div style={{ fontSize: 20, fontWeight: 800, color: "var(--fg)" }}>{e.total_tickets}</div>
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>tickets</div>
+                </div>
+                <div style={{ display: "flex", gap: 4 }}>
+                  <Btn variant="ghost" onClick={() => setEditModal({ type: "engineer", data: { ...e } })} style={{ fontSize: 10, padding: "4px 8px" }}>✏️</Btn>
+                  <Btn variant="danger" onClick={() => deleteUser(e.engineer_id)} style={{ fontSize: 10, padding: "4px 8px" }}>🗑️</Btn>
+                </div>
               </div>
             </Card>
           ))}
@@ -507,7 +602,7 @@ const AdminView = () => {
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
             <thead>
               <tr style={{ borderBottom: "1px solid var(--border)" }}>
-                {["ID", "Name", "Email", "Phone", "Meter No", "Address", "Tickets", "Pending (₹)"].map(h => (
+                {["ID", "Name", "Email", "Phone", "Meter No", "Address", "Tickets", "Pending (₹)", "Actions"].map(h => (
                   <th key={h} style={{ padding: "10px 12px", textAlign: "left", color: "var(--muted)", fontWeight: 600, fontSize: 11, textTransform: "uppercase", letterSpacing: 1 }}>{h}</th>
                 ))}
               </tr>
@@ -516,13 +611,19 @@ const AdminView = () => {
               {customers.map(c => (
                 <tr key={c.user_id} style={{ borderBottom: "1px solid var(--border)" }}>
                   <td style={{ padding: "10px 12px", fontWeight: 700, color: "var(--fg)" }}>{c.user_id}</td>
-                  <td style={{ padding: "10px 12px", color: "var(--fg)" }}>{c.first_name} {c.last_name}</td>
+                  <td style={{ padding: "10px 12px", color: "var(--fg)" }}>{c.name}</td>
                   <td style={{ padding: "10px 12px", color: "var(--muted)" }}>{c.email}</td>
                   <td style={{ padding: "10px 12px", color: "var(--muted)" }}>{c.phone}</td>
                   <td style={{ padding: "10px 12px", color: "var(--fg)" }}>{c.meter_no}</td>
                   <td style={{ padding: "10px 12px", color: "var(--muted)", maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.address}</td>
                   <td style={{ padding: "10px 12px", color: "var(--fg)", fontWeight: 700 }}>{c.ticket_count}</td>
                   <td style={{ padding: "10px 12px", color: c.pending_amount > 0 ? "#ef4444" : "#22c55e", fontWeight: 700 }}>₹{Number(c.pending_amount).toLocaleString("en-IN")}</td>
+                  <td style={{ padding: "10px 12px" }}>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <Btn variant="ghost" onClick={() => setEditModal({ type: "customer", data: { ...c } })} style={{ fontSize: 11, padding: "4px 10px" }}>✏️</Btn>
+                      <Btn variant="danger" onClick={() => deleteUser(c.user_id)} style={{ fontSize: 11, padding: "4px 10px" }}>🗑️</Btn>
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -533,6 +634,82 @@ const AdminView = () => {
       {modal && (
         <Modal title={`Comments — Ticket #${modal}`} onClose={() => setModal(null)}>
           <CommentThread ticketId={modal} userId={1} />
+        </Modal>
+      )}
+
+      {editModal && (
+        <Modal title={`Edit ${editModal.type.charAt(0).toUpperCase() + editModal.type.slice(1)}`} onClose={() => setEditModal(null)}>
+          <div style={{ display: "grid", gap: 12 }}>
+            {(editModal.type === "customer" || editModal.type === "engineer") && (
+              <>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Name</label>
+                  <Input value={editModal.data.name} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, name: e.target.value } }))} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Email</label>
+                  <Input value={editModal.data.email} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, email: e.target.value } }))} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Phone</label>
+                  <Input value={editModal.data.phone} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, phone: e.target.value } }))} />
+                </div>
+              </>
+            )}
+
+            {editModal.type === "customer" && (
+              <>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Meter No</label>
+                  <Input value={editModal.data.meter_no} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, meter_no: e.target.value } }))} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Address</label>
+                  <Input value={editModal.data.address} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, address: e.target.value } }))} />
+                </div>
+              </>
+            )}
+
+            {editModal.type === "engineer" && (
+              <div>
+                <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Speciality</label>
+                <Input value={editModal.data.speciality} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, speciality: e.target.value } }))} />
+              </div>
+            )}
+
+            {editModal.type === "ticket" && (
+              <>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Problem Type</label>
+                  <Select value={editModal.data.problem_type} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, problem_type: e.target.value } }))}>
+                    <option value="power_cut">Power Cut</option>
+                    <option value="low_voltage">Low Voltage</option>
+                    <option value="billing">Billing Issue</option>
+                    <option value="meter_fault">Meter Fault</option>
+                    <option value="others">Others</option>
+                  </Select>
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Priority</label>
+                  <Select value={editModal.data.priority} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, priority: e.target.value } }))}>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="critical">Critical</option>
+                  </Select>
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--muted)", textTransform: "uppercase" }}>Description</label>
+                  <Textarea value={editModal.data.ticket_description} onChange={e => setEditModal(m => ({ ...m, data: { ...m.data, ticket_description: e.target.value } }))} />
+                </div>
+              </>
+            )}
+
+            <div style={{ display: "flex", gap: 10, marginTop: 10 }}>
+              <Btn onClick={saveEdit} style={{ flex: 1 }}>Save Changes</Btn>
+              <Btn variant="ghost" onClick={() => setEditModal(null)}>Cancel</Btn>
+            </div>
+          </div>
         </Modal>
       )}
     </div>
