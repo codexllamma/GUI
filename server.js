@@ -9,13 +9,24 @@ app.use(express.json());
 const db = mysql.createConnection({
   host: "localhost",
   user: "root",
-  password: "Shivam@123",
+  password: "Hipra@1025",
   database: "electric_company"
 });
 
 db.connect(err => {
-  if (err) throw err;
-  console.log("MySQL Connected");
+  if (err) {
+    console.error("MySQL connection failed:", err.message);
+  } else {
+    console.log("MySQL Connected");
+  }
+});
+
+// Avoid app crash on connection error
+db.on('error', (err) => {
+  console.error("DB Error event:", err.message);
+  if (err.code === 'PROTOCOL_CONNECTION_LOST') {
+    process.exit(1); // Exit so PM2/Process manager can restart it
+  }
 });
 
 // helper
@@ -31,9 +42,9 @@ app.get("/tickets", (req, res) => {
       t.ticket_id, t.ticket_status, t.priority, t.problem_type,
       t.ticket_description, t.created_at, t.updated_at,
       c.user_id AS customer_id,
-      cu.first_name AS customer_name,
+      cu.name AS customer_name,
       e.user_id AS engineer_id,
-      eu.first_name AS engineer_name
+      eu.name AS engineer_name
     FROM ticket t
     JOIN customer c ON t.customer_id = c.user_id
     JOIN main_user cu ON c.user_id = cu.user_id
@@ -49,14 +60,14 @@ app.get("/tickets", (req, res) => {
 app.get("/engineers", (req, res) => {
   const query = `SELECT 
       e.user_id AS engineer_id,
-      mu.first_name,
+      mu.name,
       e.speciality,
       e.availability_status,
       COUNT(t.ticket_id) AS total_tickets
     FROM engineer e
     JOIN main_user mu ON e.user_id = mu.user_id
     LEFT JOIN ticket t ON e.user_id = t.engineer_id
-    GROUP BY e.user_id`;
+    GROUP BY e.user_id, mu.name, e.speciality, e.availability_status`;
 
   db.query(query, (err, result) => {
     if (err) return error(res, err);
@@ -89,7 +100,7 @@ app.get("/comments", (req, res) => {
 
 app.get("/bills", (req, res) => {
   db.query(`
-    SELECT b.*, mu.first_name AS customer_name
+    SELECT b.*, mu.name AS customer_name
     FROM bill b
     JOIN main_user mu ON b.customer_id = mu.user_id
     ORDER BY b.bill_id DESC
@@ -142,6 +153,36 @@ app.post("/customer/ticket", (req, res) => {
   );
 });
 
+app.patch("/customer/ticket/:id", (req, res) => {
+  const { customer_id, ticket_description, priority, problem_type } = req.body;
+  // Security check: only allow updating if it belongs to customer and is 'open'
+  db.query(
+    "UPDATE ticket SET ticket_description=?, priority=?, problem_type=? WHERE ticket_id=? AND customer_id=? AND ticket_status='open'",
+    [ticket_description, priority, problem_type, req.params.id, customer_id],
+    (err, result) => {
+      if (err) return error(res, err);
+      if (result.affectedRows === 0) return bad(res, "Cannot update: Ticket not found, not yours, or not open.");
+      res.json({ message: "Ticket updated" });
+    }
+  );
+});
+
+app.delete("/customer/ticket/:id", (req, res) => {
+  const { customer_id } = req.body;
+  // First delete comments
+  db.query("DELETE FROM ticket_comment WHERE ticket_id=? AND ticket_id IN (SELECT ticket_id FROM ticket WHERE customer_id=? AND ticket_status='open')", 
+    [req.params.id, customer_id], (err) => {
+    if (err) return error(res, err);
+    // Then delete ticket
+    db.query("DELETE FROM ticket WHERE ticket_id=? AND customer_id=? AND ticket_status='open'", 
+      [req.params.id, customer_id], (err, result) => {
+      if (err) return error(res, err);
+      if (result.affectedRows === 0) return bad(res, "Cannot delete: Ticket not found, not yours, or not open.");
+      res.json({ message: "Ticket canceled" });
+    });
+  });
+});
+
 app.get("/customer/:id/bills", (req, res) => {
   db.query(
     "SELECT * FROM bill WHERE customer_id=? ORDER BY reading_date DESC",
@@ -158,7 +199,7 @@ app.get("/customer/:id/bills", (req, res) => {
 // ─────────────────────────────────────────────
 
 app.get("/ticket/:id/comments", (req, res) => {
-  db.query(`SELECT tc.*, mu.first_name, mu.user_role
+  db.query(`SELECT tc.*, mu.name, mu.user_role
     FROM ticket_comment tc
     JOIN main_user mu ON tc.user_id = mu.user_id
     WHERE tc.ticket_id=?
@@ -193,7 +234,7 @@ app.post("/ticket/:id/comment", (req, res) => {
 app.patch("/engineer/ticket/:id/status", (req, res) => {
   const { status, engineer_id } = req.body;
 
-  const allowed = ['in_progress', 'resolved', 'closed'];
+  const allowed = ['in_progress', 'resolved', 'close'];
   if (!allowed.includes(status)) return bad(res, "Invalid status");
 
   db.query(
@@ -248,7 +289,7 @@ app.post("/admin/assign", (req, res) => {
 app.patch("/admin/ticket/:id/status", (req, res) => {
   const { status } = req.body;
 
-  const allowed = ['open', 'assigned', 'in_progress', 'resolved', 'closed'];
+  const allowed = ['open', 'assigned', 'in_progress', 'resolved', 'close'];
   if (!allowed.includes(status)) return bad(res, "Invalid status");
 
   db.query(
@@ -296,8 +337,130 @@ app.get("/admin/stats", (req, res) => {
 
   Object.entries(queries).forEach(([key, sql]) => {
     db.query(sql, (err, rows) => {
-      if (!err) results[key] = rows[0].count ?? rows[0].total;
+      if (!err && rows.length > 0) {
+        results[key] = rows[0].count ?? rows[0].total;
+      }
       if (--pending === 0) res.json(results);
+    });
+  });
+});
+
+app.get("/admin/customers", (req, res) => {
+  const query = `
+    SELECT 
+      mu.user_id, mu.name, mu.email, mu.phone,
+      c.meter_no, c.address,
+      (SELECT COUNT(*) FROM ticket WHERE customer_id = mu.user_id) as ticket_count,
+      (SELECT COALESCE(SUM(bill_amount), 0) FROM bill WHERE customer_id = mu.user_id AND bill_status != 'paid') as pending_amount
+    FROM main_user mu
+    JOIN customer c ON mu.user_id = c.user_id
+    WHERE mu.user_role = 'customer'
+  `;
+  db.query(query, (err, result) => {
+    if (err) return error(res, err);
+    res.json(result);
+  });
+});
+
+// Update ticket (general)
+app.patch("/admin/ticket/:id", (req, res) => {
+  const { ticket_description, priority, problem_type } = req.body;
+  db.query(
+    "UPDATE ticket SET ticket_description=?, priority=?, problem_type=? WHERE ticket_id=?",
+    [ticket_description, priority, problem_type, req.params.id],
+    (err) => {
+      if (err) return error(res, err);
+      res.json({ message: "Ticket updated successfully" });
+    }
+  );
+});
+
+// Delete ticket
+app.delete("/admin/ticket/:id", (req, res) => {
+  // First delete comments
+  db.query("DELETE FROM ticket_comment WHERE ticket_id=?", [req.params.id], (err) => {
+    if (err) return error(res, err);
+    // Then delete ticket
+    db.query("DELETE FROM ticket WHERE ticket_id=?", [req.params.id], (err) => {
+      if (err) return error(res, err);
+      res.json({ message: "Ticket deleted successfully" });
+    });
+  });
+});
+
+// Update user info
+app.patch("/admin/user/:id", (req, res) => {
+  const { name, email, phone } = req.body;
+  db.query(
+    "UPDATE main_user SET name=?, email=?, phone=? WHERE user_id=?",
+    [name, email, phone, req.params.id],
+    (err) => {
+      if (err) return error(res, err);
+      res.json({ message: "User updated successfully" });
+    }
+  );
+});
+
+// Update customer details
+app.patch("/admin/customer/:id", (req, res) => {
+  const { address, meter_no } = req.body;
+  db.query(
+    "UPDATE customer SET address=?, meter_no=? WHERE user_id=?",
+    [address, meter_no, req.params.id],
+    (err) => {
+      if (err) return error(res, err);
+      res.json({ message: "Customer details updated" });
+    }
+  );
+});
+
+// Update engineer details
+app.patch("/admin/engineer/:id", (req, res) => {
+  const { speciality } = req.body;
+  db.query(
+    "UPDATE engineer SET speciality=? WHERE user_id=?",
+    [speciality, req.params.id],
+    (err) => {
+      if (err) return error(res, err);
+      res.json({ message: "Engineer details updated" });
+    }
+  );
+});
+
+// Delete user + all related
+app.delete("/admin/user/:id", (req, res) => {
+  const uid = req.params.id;
+  // This is a bit complex due to FKs. 
+  // We'll do it in sequence for safety.
+  
+  // 1. Delete comments by user
+  db.query("DELETE FROM ticket_comment WHERE user_id=?", [uid], (err) => {
+    if (err) return error(res, err);
+    
+    // 2. Handle tickets where user is customer or engineer
+    // For simplicity in this project, we'll delete the tickets too.
+    // In a real app, you might nullify or soft-delete.
+    db.query("DELETE FROM ticket WHERE customer_id=? OR engineer_id=?", [uid, uid], (err) => {
+      if (err) return error(res, err);
+      
+      // 3. Delete bills
+      db.query("DELETE FROM bill WHERE customer_id=?", [uid], (err) => {
+        if (err) return error(res, err);
+        
+        // 4. Delete from engineer/customer specialization tables
+        db.query("DELETE FROM engineer WHERE user_id=?", [uid], (err) => {
+          if (err) return error(res, err);
+          db.query("DELETE FROM customer WHERE user_id=?", [uid], (err) => {
+            if (err) return error(res, err);
+            
+            // 5. Finally delete the main user
+            db.query("DELETE FROM main_user WHERE user_id=?", [uid], (err) => {
+              if (err) return error(res, err);
+              res.json({ message: "User and all related data deleted successfully" });
+            });
+          });
+        });
+      });
     });
   });
 });
@@ -308,7 +471,7 @@ app.get("/engineer/:id/tickets", (req, res) => {
     SELECT 
       t.ticket_id, t.ticket_status, t.priority, t.problem_type,
       t.ticket_description, t.created_at, t.updated_at,
-      cu.first_name AS customer_name,
+      cu.name AS customer_name,
       c.address AS customer_address,
       c.meter_no
     FROM ticket t
